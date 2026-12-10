@@ -196,6 +196,7 @@ const GADS_ID = 'AW-18356395740';                        // compte Google Ads Mi
 const GADS_CONV_BOOKING = GADS_ID + '/rAIpCITIu7sdENy9gbFE'; // libellé « Réservation confirmée ». Le libellé « Clic Réserver » reste géré par Léo sur miyan.fr
 const META_PIXEL_ID = '2278131059789279';                // À CONFIRMER AVEC LÉO : valeur lue dans le JS public de miyan.fr (même pixel que le clic « Réserver »)
 const META_EVENT = 'Schedule';                           // À CONFIRMER AVEC LÉO : événement Meta de confirmation. Standard = « Schedule » ; sinon p. ex. 'ReservationConfirmed' (envoyé alors en trackCustom, comme ReservationClick)
+const TIKTOK_PIXEL_ID = 'DBBIPARC77UF47DK1JSG';          // même pixel que sur miyan.fr (fourni par Vincent) ; événement de confirmation : « Schedule »
 /* ═════════════════════════════════════════════════════════════════════════════════════════ */
 
 const DEMO = !/^https:\/\/script\.google\.com\//.test(API_URL);
@@ -208,7 +209,7 @@ const T = {
     eSlot:'Choisissez un jour et un horaire.', eName:'Indiquez votre nom.', ePhone:'Indiquez un numéro de téléphone valide.', eEmail:'Indiquez une adresse email valide.',
     eFull:'Ce créneau vient d\'être pris. Choisissez-en un autre.', eNet:'Impossible d\'enregistrer la réservation. Réessayez dans un instant.', sending:'Envoi…',
     doneTitle:'C\'est réservé', doneMail:'Un email de confirmation vient de vous être envoyé. Il contient un lien pour annuler si besoin.', back:'Retour au site', ref:'Référence',
-    cTitle:'Votre choix pour les cookies', cText:'Avec votre accord, Meta et Google Ads mesurent vos visites et vos réservations, et peuvent les utiliser pour personnaliser leurs publicités. Vous pouvez refuser : la réservation fonctionne de la même façon. Vous pouvez changer d\'avis à tout moment avec « Gérer mes cookies ».',
+    cTitle:'Votre choix pour les cookies', cText:'Avec votre accord, Meta, Google Ads et TikTok mesurent vos visites et vos réservations, et peuvent les utiliser pour personnaliser leurs publicités. Vous pouvez refuser : la réservation fonctionne de la même façon. Vous pouvez changer d\'avis à tout moment avec « Gérer mes cookies ».',
     cMore:'Confidentialité et cookies', cAccept:'Tout accepter', cRefuse:'Tout refuser', cKeep:'Conserver mon choix', cLink:'Gérer mes cookies', legalLink:'Mentions légales' },
   en: { title:'Book a table', sub:'Instant confirmation by email.', s1:'How many guests?', s2:'Which day?', s3:'What time?', s4:'Your details',
     other:'Another date:', firstName:'First name', lastName:'Last name', phone:'Phone', email:'Email', note:'Any special request? (optional)', submit:'Confirm booking',
@@ -218,7 +219,7 @@ const T = {
     eSlot:'Please pick a day and a time.', eName:'Please enter your name.', ePhone:'Please enter a valid phone number.', eEmail:'Please enter a valid email address.',
     eFull:'That time was just taken. Please pick another one.', eNet:'We could not save your booking. Please try again in a moment.', sending:'Sending…',
     doneTitle:'You\'re booked', doneMail:'A confirmation email is on its way. It includes a link to cancel if needed.', back:'Back to the website', ref:'Reference',
-    cTitle:'Your cookie choice', cText:'With your permission, Meta and Google Ads measure visits and bookings, and may use them to personalise their ads. You can refuse: booking works exactly the same. You can change your mind at any time with “Cookie preferences”.',
+    cTitle:'Your cookie choice', cText:'With your permission, Meta, Google Ads and TikTok measure visits and bookings, and may use them to personalise their ads. You can refuse: booking works exactly the same. You can change your mind at any time with “Cookie preferences”.',
     cMore:'Privacy and cookies', cAccept:'Accept all', cRefuse:'Reject all', cKeep:'Keep my choice', cLink:'Cookie preferences', legalLink:'Legal notice' }
 };
 
@@ -234,7 +235,7 @@ const plus = n => { const d=today(); d.setDate(d.getDate()+n); return d; };
 const longDate = (s, lang) => new Intl.DateTimeFormat((lang||st.lang)==='fr'?'fr-FR':'en-GB',{weekday:'long',day:'numeric',month:'long'}).format(fromIso(s));
 const el = (tag, attrs, text) => { const e=document.createElement(tag); Object.entries(attrs||{}).forEach(([k,v])=>e.setAttribute(k,v)); if(text!=null) e.textContent=text; return e; };
 
-/* ═══ Suivi : consentement + Google Ads + Meta ═══
+/* ═══ Suivi : consentement + Google Ads + Meta + TikTok ═══
    Aucun script tiers n'est chargé avant « Tout accepter ». Le Consent Mode v2 est initialisé à « denied »
    (simple push dans dataLayer, aucune requête réseau). Aucune donnée personnelle n'est envoyée : seulement
    l'identifiant de réservation (MY-xxxxxx), qui sert à dédupliquer. */
@@ -245,21 +246,43 @@ const consentState = v => ({ ad_storage:v, ad_user_data:v, ad_personalization:v,
 gtag('consent', 'default', consentState('denied'));
 
 const META_STANDARD_EVENTS = ['AddPaymentInfo','AddToCart','AddToWishlist','CompleteRegistration','Contact','CustomizeProduct','Donate','FindLocation','InitiateCheckout','Lead','Purchase','Schedule','Search','StartTrial','SubmitApplication','Subscribe','ViewContent'];
-let memConsent = null, googleLoaded = false, metaLoaded = false;
+let memConsent = null, googleLoaded = false, metaLoaded = false, tiktokLoaded = false;
 let bookingTracked = false;   // garde anti-doublon : un seul passage par réservation (ni rechargement d'écran, ni changement de langue)
 let pendingBookingId = null;  // réservation confirmée avant que le visiteur ait accepté : envoyée seulement s'il accepte ensuite
 
-function readConsent() {
+/* Le choix est partagé avec miyan.fr par un cookie posé sur le domaine parent (.miyan.fr), lu par les deux sites.
+   On reprend EXACTEMENT le nom et le format que miyan.fr utilise déjà dans son localStorage :
+   nom « miyan-marketing-consent », valeur JSON {"version":3,"choice":"accepted"|"refused","expiresAt":<ms>}, durée 6 mois.
+   Ainsi miyan.fr n'a qu'à écrire/lire ce même texte dans un cookie, sans changer sa logique.
+   Le localStorage (même clé) ne sert que de repli si les cookies sont indisponibles ; l'ancienne clé
+   « miyan-resa-consent » n'est lue que pour ne pas re-solliciter les visiteurs qui avaient déjà choisi. */
+const SHARED_CONSENT_KEY = 'miyan-marketing-consent';
+function parseConsent(raw) {
   try {
-    const v = JSON.parse(localStorage.getItem(CONSENT_KEY));
+    const v = JSON.parse(raw);
     if (v && v.expiresAt > Date.now() && (v.choice === 'accepted' || v.choice === 'refused')) return v.choice;
   } catch (e) {}
-  return memConsent || 'unknown';   // repli mémoire si localStorage est indisponible (navigation privée…)
+  return null;
+}
+function readCookie(name) {
+  const c = document.cookie.split('; ').find(x => x.startsWith(name + '='));
+  if (!c) return null;
+  try { return decodeURIComponent(c.slice(name.length + 1)); } catch (e) { return null; }
+}
+function readConsent() {
+  let c = parseConsent(readCookie(SHARED_CONSENT_KEY));
+  if (c) return c;
+  try { c = parseConsent(localStorage.getItem(SHARED_CONSENT_KEY)) || parseConsent(localStorage.getItem(CONSENT_KEY)); } catch (e) {}
+  return c || memConsent || 'unknown';   // repli mémoire si cookies et localStorage sont indisponibles (navigation privée…)
 }
 function saveConsent(choice) {
   memConsent = choice;
   const d = new Date(); d.setMonth(d.getMonth() + 6);   // durée de validité : 6 mois, comme sur miyan.fr
-  try { localStorage.setItem(CONSENT_KEY, JSON.stringify({ version:1, choice, expiresAt:d.getTime() })); } catch (e) {}
+  const raw = JSON.stringify({ version:3, choice, expiresAt:d.getTime() });
+  const onMiyan = /(^|\.)miyan\.fr$/.test(location.hostname);   // ailleurs (aperçu, test local) : cookie limité au site courant
+  document.cookie = `${SHARED_CONSENT_KEY}=${encodeURIComponent(raw)}; Expires=${d.toUTCString()}; Path=/; SameSite=Lax` +
+    (onMiyan ? '; Domain=.miyan.fr' : '') + (location.protocol === 'https:' ? '; Secure' : '');
+  try { localStorage.setItem(SHARED_CONSENT_KEY, raw); } catch (e) {}
 }
 function loadScript(id, src) {
   if (document.getElementById(id)) return;
@@ -283,8 +306,22 @@ function loadMeta() {
   fbq('track', 'PageView');
   loadScript('miyan-fbevents', 'https://connect.facebook.net/en_US/fbevents.js');
 }
+function loadTikTok() {
+  if (tiktokLoaded) return; tiktokLoaded = true;
+  // File d'attente « ttq » du snippet officiel TikTok : les appels faits avant l'arrivée de events.js sont rejoués ensuite.
+  const q = window.ttq = window.ttq || [];
+  window.TiktokAnalyticsObject = 'ttq';
+  q.methods = ['page','track','identify','instances','debug','on','off','once','ready','alias','group','enableCookie','disableCookie','holdConsent','revokeConsent','grantConsent'];
+  q.setAndDefer = (o, m) => { o[m] = function () { o.push([m].concat(Array.prototype.slice.call(arguments, 0))); }; };
+  q.methods.forEach(m => q.setAndDefer(q, m));
+  q._i = q._i || {}; q._t = q._t || {}; q._o = q._o || {};
+  q._i[TIKTOK_PIXEL_ID] = []; q._t[TIKTOK_PIXEL_ID] = +new Date(); q._o[TIKTOK_PIXEL_ID] = {};
+  q.grantConsent();
+  q.page();
+  loadScript('miyan-ttq', 'https://analytics.tiktok.com/i18n/pixel/events.js?sdkid=' + TIKTOK_PIXEL_ID + '&lib=ttq');
+}
 function clearTrackingCookies() {
-  const names = document.cookie.split(';').map(c => c.split('=')[0].trim()).filter(n => /^(_fbp|_fbc|_gcl_.*|_ga.*|_gid|_gac_.*)$/.test(n));
+  const names = document.cookie.split(';').map(c => c.split('=')[0].trim()).filter(n => /^(_fbp|_fbc|_gcl_.*|_ga.*|_gid|_gac_.*|_ttp|ttcsid.*|_tt_.*)$/.test(n));
   const h = location.hostname.split('.');
   const domains = ['', ...h.slice(0, -1).map((_, i) => h.slice(i).join('.'))];
   names.forEach(n => domains.forEach(d => { document.cookie = `${n}=; Max-Age=0; path=/;${d ? ` domain=${d};` : ''}`; }));
@@ -306,6 +343,7 @@ function sendConversion() {
   if (DEMO) { console.info('[suivi] Mode DEMO : conversion NON envoyée (réservation ' + id + ')'); return; }
   gtag('event', 'conversion', { send_to: GADS_CONV_BOOKING, transaction_id: id });   // pas de « value » : une table n'a pas de montant
   fbq(META_STANDARD_EVENTS.includes(META_EVENT) ? 'track' : 'trackCustom', META_EVENT, {}, { eventID: id });   // eventID = déduplication côté Meta
+  ttq.track('Schedule', {}, { event_id: id });                                        // TikTok : réservation confirmée (event_id = déduplication)
 }
 
 // Bannière
@@ -319,12 +357,13 @@ function showBanner(reopened) {
 function hideBanner() { banner().hidden = true; fitBanner(); }
 function setConsent(choice) {
   saveConsent(choice); hideBanner();
-  if (choice === 'accepted') { loadGoogle(); loadMeta(); sendConversion(); }
+  if (choice === 'accepted') { loadGoogle(); loadMeta(); loadTikTok(); sendConversion(); }
   else {                                          // refus (ou retrait d'un accord précédent)
     pendingBookingId = null;
     if (googleLoaded) gtag('consent', 'update', consentState('denied'));
     if (metaLoaded) fbq('consent', 'revoke');
-    if (googleLoaded || metaLoaded) clearTrackingCookies();
+    if (tiktokLoaded) ttq.revokeConsent();
+    if (googleLoaded || metaLoaded || tiktokLoaded) clearTrackingCookies();
   }
 }
 function initConsent() {
@@ -334,7 +373,7 @@ function initConsent() {
   $('cookieLink').onclick = () => showBanner(readConsent() !== 'unknown');
   if (window.ResizeObserver) new ResizeObserver(fitBanner).observe(banner());
   const c = readConsent();
-  if (c === 'accepted') { loadGoogle(); loadMeta(); } else if (c === 'unknown') showBanner(false);
+  if (c === 'accepted') { loadGoogle(); loadMeta(); loadTikTok(); } else if (c === 'unknown') showBanner(false);
 }
 
 function renderTexts() {
