@@ -209,7 +209,7 @@ const T = {
     eSlot:'Choisissez un jour et un horaire.', eName:'Indiquez votre nom.', ePhone:'Indiquez un numéro de téléphone valide.', eEmail:'Indiquez une adresse email valide.',
     eFull:'Ce créneau vient d\'être pris. Choisissez-en un autre.', eNet:'Impossible d\'enregistrer la réservation. Réessayez dans un instant.', sending:'Envoi…',
     doneTitle:'C\'est réservé', doneMail:'Un email de confirmation vient de vous être envoyé. Il contient un lien pour annuler si besoin.', back:'Retour au site', ref:'Référence',
-    cTitle:'Votre choix pour les cookies', cText:'Avec votre accord, Meta, Google Ads et TikTok mesurent vos visites et vos réservations, et peuvent les utiliser pour personnaliser leurs publicités. Vous pouvez refuser : la réservation fonctionne de la même façon. Vous pouvez changer d\'avis à tout moment avec « Gérer mes cookies ».',
+    cTitle:'Votre choix pour les cookies', cText:'Avec votre accord, Meta, Google Ads et TikTok mesurent vos visites et vos réservations, et peuvent les utiliser pour personnaliser leurs publicités. Quand une réservation est confirmée, TikTok reçoit aussi votre e-mail et votre téléphone sous forme hachée (illisible), pour reconnaître les personnes qui ont vu une publicité. Vous pouvez refuser : la réservation fonctionne de la même façon. Vous pouvez changer d\'avis à tout moment avec « Gérer mes cookies ».',
     cMore:'Confidentialité et cookies', cAccept:'Tout accepter', cRefuse:'Tout refuser', cKeep:'Conserver mon choix', cLink:'Gérer mes cookies', legalLink:'Mentions légales' },
   en: { title:'Book a table', sub:'Instant confirmation by email.', s1:'How many guests?', s2:'Which day?', s3:'What time?', s4:'Your details',
     other:'Another date:', firstName:'First name', lastName:'Last name', phone:'Phone', email:'Email', note:'Any special request? (optional)', submit:'Confirm booking',
@@ -219,7 +219,7 @@ const T = {
     eSlot:'Please pick a day and a time.', eName:'Please enter your name.', ePhone:'Please enter a valid phone number.', eEmail:'Please enter a valid email address.',
     eFull:'That time was just taken. Please pick another one.', eNet:'We could not save your booking. Please try again in a moment.', sending:'Sending…',
     doneTitle:'You\'re booked', doneMail:'A confirmation email is on its way. It includes a link to cancel if needed.', back:'Back to the website', ref:'Reference',
-    cTitle:'Your cookie choice', cText:'With your permission, Meta, Google Ads and TikTok measure visits and bookings, and may use them to personalise their ads. You can refuse: booking works exactly the same. You can change your mind at any time with “Cookie preferences”.',
+    cTitle:'Your cookie choice', cText:'With your permission, Meta, Google Ads and TikTok measure visits and bookings, and may use them to personalise their ads. When a booking is confirmed, TikTok also receives your email and phone number in hashed (unreadable) form, to recognise people who saw an ad. You can refuse: booking works exactly the same. You can change your mind at any time with “Cookie preferences”.',
     cMore:'Privacy and cookies', cAccept:'Accept all', cRefuse:'Reject all', cKeep:'Keep my choice', cLink:'Cookie preferences', legalLink:'Legal notice' }
 };
 
@@ -237,8 +237,9 @@ const el = (tag, attrs, text) => { const e=document.createElement(tag); Object.e
 
 /* ═══ Suivi : consentement + Google Ads + Meta + TikTok ═══
    Aucun script tiers n'est chargé avant « Tout accepter ». Le Consent Mode v2 est initialisé à « denied »
-   (simple push dans dataLayer, aucune requête réseau). Aucune donnée personnelle n'est envoyée : seulement
-   l'identifiant de réservation (MY-xxxxxx), qui sert à dédupliquer. */
+   (simple push dans dataLayer, aucune requête réseau). Vers Google et Meta, seul l'identifiant de réservation
+   (MY-xxxxxx) part, pour dédupliquer. Vers TikTok, l'e-mail et le téléphone partent aussi, hachés en SHA-256 (ttq.identify),
+   et le texte de la bannière l'indique. */
 window.dataLayer = window.dataLayer || [];
 function gtag() { dataLayer.push(arguments); }            // doit pousser « arguments », pas un tableau
 const CONSENT_KEY = 'miyan-resa-consent';
@@ -249,6 +250,7 @@ const META_STANDARD_EVENTS = ['AddPaymentInfo','AddToCart','AddToWishlist','Comp
 let memConsent = null, googleLoaded = false, metaLoaded = false, tiktokLoaded = false;
 let bookingTracked = false;   // garde anti-doublon : un seul passage par réservation (ni rechargement d'écran, ni changement de langue)
 let pendingBookingId = null;  // réservation confirmée avant que le visiteur ait accepté : envoyée seulement s'il accepte ensuite
+let pendingContact = null;    // e-mail/téléphone en attente (mémoire uniquement) : effacés à l'envoi ou au refus
 
 /* Le choix est partagé avec miyan.fr par un cookie posé sur le domaine parent (.miyan.fr), lu par les deux sites.
    On reprend EXACTEMENT le nom et le format que miyan.fr utilise déjà dans son localStorage :
@@ -327,23 +329,56 @@ function clearTrackingCookies() {
   names.forEach(n => domains.forEach(d => { document.cookie = `${n}=; Max-Age=0; path=/;${d ? ` domain=${d};` : ''}`; }));
 }
 
+/* Appariement TikTok (ttq.identify) : e-mail et téléphone du client, normalisés puis hachés en SHA-256 dans le navigateur.
+   Seules les empreintes partent, jamais les valeurs en clair, et uniquement après consentement (voir sendConversion). */
+function normEmail(raw) {
+  const e = String(raw || '').trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) ? e : null;
+}
+function normPhone(raw) {   // format international E.164 : +33612345678 (un numéro sans indicatif est supposé français)
+  let p = String(raw || '').replace(/\(0\)/g, '').replace(/[^\d+]/g, '');
+  if (p.startsWith('00')) p = '+' + p.slice(2);
+  else if (p.startsWith('0')) p = '+33' + p.slice(1);
+  else if (!p.startsWith('+')) p = '+' + p;                // « 33 6 12… » saisi sans le plus
+  p = '+' + p.slice(1).replace(/\D/g, '');                 // un seul « + », en tête
+  if (p.startsWith('+330')) p = '+33' + p.slice(4);        // « +33 06 12… » : le 0 national en trop
+  return /^\+\d{8,15}$/.test(p) ? p : null;
+}
+async function sha256Hex(s) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
+}
+async function tiktokIdentity(contact) {
+  const out = {};
+  try {
+    const email = normEmail(contact && contact.email), phone = normPhone(contact && contact.phone);
+    if (email) out.email = await sha256Hex(email);
+    if (phone) out.phone_number = await sha256Hex(phone);
+  } catch (e) {}   // crypto.subtle indisponible : on envoie Schedule sans appariement
+  return out;
+}
+
 // Conversion « Réservation confirmée » : appelée UNIQUEMENT quand l'API a répondu ok.
-function trackBookingConfirmed(id) {
+function trackBookingConfirmed(id, contact) {
   if (bookingTracked) return;
   // L'Apps Script répond {ok:true, id:'OK'} sans rien enregistrer quand le champ anti-spam caché est rempli (robot) :
   // sans vrai identifiant de réservation (MY-xxxxxxxx), ce n'est pas une réservation, donc aucune conversion.
   if (!id || id === 'OK') return;
   bookingTracked = true;
   pendingBookingId = String(id);
+  pendingContact = contact || null;
   sendConversion();
 }
-function sendConversion() {
+async function sendConversion() {
   if (pendingBookingId === null || readConsent() !== 'accepted') return;   // sans consentement : rien ne part
-  const id = pendingBookingId; pendingBookingId = null;
+  const id = pendingBookingId, contact = pendingContact; pendingBookingId = null; pendingContact = null;
   if (DEMO) { console.info('[suivi] Mode DEMO : conversion NON envoyée (réservation ' + id + ')'); return; }
   gtag('event', 'conversion', { send_to: GADS_CONV_BOOKING, transaction_id: id });   // pas de « value » : une table n'a pas de montant
   fbq(META_STANDARD_EVENTS.includes(META_EVENT) ? 'track' : 'trackCustom', META_EVENT, {}, { eventID: id });   // eventID = déduplication côté Meta
-  ttq.track('Schedule', {}, { event_id: id });                                        // TikTok : réservation confirmée (event_id = déduplication)
+  const ident = await tiktokIdentity(contact);
+  if (readConsent() !== 'accepted') return;                    // le visiteur a pu retirer son accord pendant le hachage
+  if (ident.email || ident.phone_number) ttq.identify(ident);  // juste avant Schedule, pour que TikTok rattache l'événement
+  ttq.track('Schedule', {}, { event_id: id });                 // TikTok : réservation confirmée (event_id = déduplication)
 }
 
 // Bannière
@@ -367,7 +402,7 @@ function setConsent(choice) {
     sendConversion();
   }
   else {                                        // refus (ou retrait d'un accord précédent)
-    pendingBookingId = null;
+    pendingBookingId = null; pendingContact = null;
     if (googleLoaded) gtag('consent', 'update', consentState('denied'));
     if (metaLoaded) fbq('consent', 'revoke');
     if (tiktokLoaded) ttq.revokeConsent();
@@ -510,7 +545,7 @@ $('form').addEventListener('submit', async ev => {
     st.lastBookingId = res.id;
     renderDoneScreen(lang);
     $('form').hidden=true; $('done').hidden=false; window.scrollTo({top:0});
-    try { trackBookingConfirmed(res.id); } catch(e) {}   // le suivi ne doit jamais perturber la réservation
+    try { trackBookingConfirmed(res.id, { email, phone }); } catch(e) {}   // le suivi ne doit jamais perturber la réservation
   } else if (res.error==='full') { err.textContent=t('eFull'); loadSlots(); }
   else err.textContent=t('eNet');
 });
