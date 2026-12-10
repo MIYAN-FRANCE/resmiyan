@@ -363,7 +363,11 @@ function setConsent(choice) {
     if (googleLoaded) gtag('consent', 'update', consentState('denied'));
     if (metaLoaded) fbq('consent', 'revoke');
     if (tiktokLoaded) ttq.revokeConsent();
-    if (googleLoaded || metaLoaded || tiktokLoaded) clearTrackingCookies();
+    if (googleLoaded || metaLoaded || tiktokLoaded) {
+      clearTrackingCookies();
+      // TikTok recrée ses cookies de session (ttcsid) juste après le retrait : on repasse une fois, sauf si le visiteur a ré-accepté entre-temps
+      setTimeout(() => { if (readConsent() !== 'accepted') clearTrackingCookies(); }, 1500);
+    }
   }
 }
 function initConsent() {
