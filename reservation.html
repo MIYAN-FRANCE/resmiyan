@@ -357,8 +357,16 @@ function showBanner(reopened) {
 function hideBanner() { banner().hidden = true; fitBanner(); }
 function setConsent(choice) {
   saveConsent(choice); hideBanner();
-  if (choice === 'accepted') { loadGoogle(); loadMeta(); loadTikTok(); sendConversion(); }
-  else {                                          // refus (ou retrait d'un accord précédent)
+  if (choice === 'accepted') {
+    loadGoogle(); loadMeta(); loadTikTok();
+    // Ré-acceptation sans recharger la page (refus puis « Gérer mes cookies » → accepter) : les loaders ne refont rien,
+    // il faut donc lever explicitement le retrait fait au refus, sinon Google/Meta/TikTok restent bloqués.
+    gtag('consent', 'update', consentState('granted'));
+    fbq('consent', 'grant');
+    ttq.grantConsent();
+    sendConversion();
+  }
+  else {                                        // refus (ou retrait d'un accord précédent)
     pendingBookingId = null;
     if (googleLoaded) gtag('consent', 'update', consentState('denied'));
     if (metaLoaded) fbq('consent', 'revoke');
